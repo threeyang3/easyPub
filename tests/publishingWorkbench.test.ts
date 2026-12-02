@@ -3,6 +3,7 @@ import { JSDOM } from "jsdom";
 import EasyPub from "../main";
 import fs from "node:fs/promises";
 import { HexoFormatModal } from "../modals/HexoFormatModal";
+import { DraftSyncModal } from "../modals/DraftSyncModal";
 import { wechatHash } from "../utils/wechatHash";
 import { PLATFORMS } from "../types";
 import { WechatView, WECHAT_VIEW } from "../views/WechatView";
@@ -20,10 +21,13 @@ export async function runPublishingWorkbenchTests() {
   const prototype = dom.window.HTMLElement.prototype as any;
   prototype.empty = function () { this.replaceChildren(); };
   prototype.addClass = function (name: string) { this.classList.add(name); };
+  prototype.appendText = function (text: string) { this.append(text); };
   prototype.createEl = function (tag: string, options: any = {}) {
     const el = dom.window.document.createElement(tag);
     if (options.text) el.textContent = options.text;
     if (options.cls) el.className = options.cls;
+    if (options.type) el.setAttribute('type', options.type);
+    if (options.value) el.setAttribute('value', options.value);
     this.append(el); return el;
   };
   prototype.createDiv = function (options: any) { return this.createEl('div', options); };
@@ -112,6 +116,45 @@ export async function runPublishingWorkbenchTests() {
     await view.onOpen();
     assert.deepEqual(view.getState(), {path:'b.md',pinned:true});
     await view.onClose();
+
+    const changes = [
+      {imagesOnly: false, status: 'ready'}, {imagesOnly: true, status: 'ready'}, {imagesOnly: true, status: 'already'},
+    ].map(change => ({...change, start: 0, targetText: [], replacement: ['新增']}));
+    const target = {location: {platform: {name: '知乎'}, path: '知乎/稿件.md'}, snapshot: '原文', changes};
+    const session = {targets: [target], assertFresh: async () => {}, dispose: () => {},
+      preview: async (_target: unknown, indices: Set<number>) => {
+        assert.deepEqual([...indices], [1]);
+        return {target, selected: [changes[1]], assets: [], body: '新图'};
+      }};
+    const modal = new DraftSyncModal(app, session as any, async () => { throw new Error('写入失败'); }, () => {});
+    Object.assign(modal, {contentEl: root, modalEl: root});
+    modal.onOpen();
+    const mode = root.querySelector('select') as HTMLSelectElement;
+    mode.value = 'images'; mode.dispatchEvent(new dom.window.Event('change', {bubbles: true}));
+    (root.querySelector('[aria-label="同步到知乎"]') as HTMLInputElement).click();
+    button('预览所选改动').click(); await flush();
+    assert.equal(button('确认同步到所选稿件').disabled, false);
+    button('确认同步到所选稿件').click(); await flush();
+    assert.match(root.textContent, /写入失败/);
+    assert.deepEqual(Array.from(root.querySelectorAll('summary input'), (input: any) => input.disabled), [true, false, true]);
+    assert.equal(button('确认同步到所选稿件').disabled, true);
+    modal.onClose();
+
+    // Two workbenches can share one plugin. Reserve the account before saving local defaults.
+    let rejectLocalSave!: (error: Error) => void;
+    const account = {hasWechatCredentials: () => true, wechatSyncInProgress: false};
+    const syncingView = () => Object.assign(Object.create(WechatView.prototype), {
+      contentEl: dom.window.document.createElement('div'), plugin: account, file: files[0],
+      snapshot: '---\ntitle: 旧标题\n---\n正文', article: {title: '新标题'},
+      cover: {}, prepared: {issues: []}, updateSyncState: () => {},
+      saveArticle: () => new Promise<void>((_, reject) => { rejectLocalSave = reject; }),
+    });
+    const firstSync = syncingView().sync();
+    assert.equal(account.wechatSyncInProgress, true);
+    await assert.rejects(syncingView().sync(), /已有公众号同步任务/);
+    rejectLocalSave(new Error('本地保存失败'));
+    await assert.rejects(firstSync, /本地保存失败/);
+    assert.equal(account.wechatSyncInProgress, false);
   } finally { dom.window.close(); }
 
   const readinessView = Object.create(WechatView.prototype) as any;

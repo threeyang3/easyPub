@@ -1,29 +1,69 @@
+import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 export interface BodyChange { start: number; end: number; before: string[]; after: string[]; imagesOnly: boolean; order?:number; imageRows?:boolean[]; afterStart?:number }
 export interface SyncChange extends BodyChange { status: "ready" | "conflict" | "already"; targetStart: number; targetEnd: number; targetText: string[]; replacement: string[]; replacementOrigins?:Array<number|null> }
 
-/** Exact line diff, bounded so a pasted/generated document cannot stall the workbench. */
+function standaloneImageLines(markdown: string, lines: string[]): Set<number> {
+  const result = new Set<number>();
+  if (!markdown.includes("![")) return result;
+
+  // A row may contain several images. Every gap and the tail must be whitespace.
+  const ends = new Map<number, number>();
+  const visit = (node: Nodes) => {
+    if (node.type === "image" && node.position) {
+      const { start, end } = node.position;
+      if (start.line !== end.line) return;
+      const row = start.line - 1;
+      const previous = ends.get(row) ?? 0;
+      if (!lines[row].slice(previous, start.column - 1).trim()) ends.set(row, end.column - 1);
+    } else if ("children" in node) {
+      node.children.forEach(visit);
+    }
+  };
+  visit(fromMarkdown(markdown));
+  for (const [row, end] of ends) if (!lines[row].slice(end).trim()) result.add(row);
+  return result;
+}
+
+/** Align nonblank lines first, then compare the original text between anchors. */
 export function bodyChanges(before: string, after: string): BodyChange[] {
-  const allA=before.split("\n"),allB=after.split("\n");
-  if(allA.length>10000||allB.length>10000)throw new Error("正文过长，无法安全预览同步差异；请先拆分文章");
-  const indexedA=allA.map((line,index)=>({line,index})).filter(item=>item.line.trim()),indexedB=allB.map((line,index)=>({line,index})).filter(item=>item.line.trim());
-  const a=indexedA.map(item=>item.line),b=indexedB.map(item=>item.line);
-  const actualImages=new Set<number>();
-  const visit=(node:any)=>{if(["code","inlineCode","html"].includes(node.type))return;if(node.type==="image"&&node.position.start.line===node.position.end.line)actualImages.add(node.position.start.line-1);node.children?.forEach(visit);};visit(fromMarkdown(after));
-  if ((a.length + 1) * (b.length + 1) > 4_000_000) throw new Error("正文过长，无法安全预览同步差异；请先拆分文章");
-  const width = b.length + 1, lcs = new Uint32Array((a.length + 1) * width);
-  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) {
-    lcs[i * width + j] = a[i] === b[j] ? 1 + lcs[(i + 1) * width + j + 1]
-      : Math.max(lcs[(i + 1) * width + j], lcs[i * width + j + 1]);
+  const allA = before.split("\n"), allB = after.split("\n");
+  if (allA.length > 10000 || allB.length > 10000) throw new Error("正文过长，无法安全预览同步差异；请先拆分文章");
+  if (before === after) return [];
+  const nonblank = (lines: string[]) => lines.map((line, index) => ({line, index})).filter(item => item.line.trim());
+  const a = nonblank(allA), b = nonblank(allB);
+  const anchors: Array<[number, number]> = [[-1, -1]];
+  let prefix = 0, endA = a.length, endB = b.length;
+  while (prefix < endA && prefix < endB && a[prefix].line === b[prefix].line) {
+    anchors.push([a[prefix].index, b[prefix].index]);
+    prefix++;
   }
-  const changes: BodyChange[] = [];
-  const anchors:Array<[number,number]>=[[-1,-1]];
+  while (endA > prefix && endB > prefix && a[endA - 1].line === b[endB - 1].line) {
+    endA--; endB--;
+  }
+  // Only the unmatched middle needs a quadratic LCS table.
+  const height = endA - prefix + 1, width = endB - prefix + 1;
+  if (height * width > 4_000_000) throw new Error("正文过长，无法安全预览同步差异；请先拆分文章");
+  const lcs = new Uint16Array(height * width); // LCS length is bounded by the 10,000-line limit.
+  for (let i = height - 2; i >= 0; i--) {
+    for (let j = width - 2; j >= 0; j--) {
+      const cell = i * width + j;
+      lcs[cell] = a[prefix + i].line === b[prefix + j].line
+        ? 1 + lcs[cell + width + 1] : Math.max(lcs[cell + width], lcs[cell + 1]);
+    }
+  }
   let i = 0, j = 0;
-  while (i < a.length || j < b.length) {
-    if (i < a.length && j < b.length && a[i] === b[j]) { anchors.push([indexedA[i].index,indexedB[j].index]);i++;j++;continue; }
-    if (j < b.length && (i === a.length || lcs[i * width + j + 1] > lcs[(i + 1) * width + j])) j++;
+  while (i < height - 1 && j < width - 1) {
+    const left = a[prefix + i], right = b[prefix + j];
+    if (left.line === right.line) {
+      anchors.push([left.index, right.index]);
+      i++; j++;
+    } else if (lcs[i * width + j + 1] > lcs[(i + 1) * width + j]) j++;
     else i++;
   }
+  for (let k = endA; k < a.length; k++) anchors.push([a[k].index, b[endB + k - endA].index]);
+  const actualImages = standaloneImageLines(after, allB);
+  const changes: BodyChange[] = [];
   anchors.push([allA.length,allB.length]);
   for(let k=1;k<anchors.length;k++) {
     let start=anchors[k-1][0]+1,from=anchors[k-1][1]+1,end=anchors[k][0],to=anchors[k][1];
@@ -31,7 +71,7 @@ export function bodyChanges(before: string, after: string): BodyChange[] {
     while(end>start&&to>from&&allA[end-1]===allB[to-1]){end--;to--;}
     if(start===end&&from===to)continue;
     const old=allA.slice(start,end),next=allB.slice(from,to);
-    const imageRows=next.map((line,index)=>actualImages.has(from+index)&&/^!\[[^\n]*\]\([^\n]+\)\s*$/.test(line.trim()));
+    const imageRows = next.map((_, index) => actualImages.has(from + index));
     changes.push({start, end, before: old, after: next, afterStart:from, imageRows,
       imagesOnly: old.every(line => !line.trim()) && imageRows.some(Boolean)
         && next.every((line,index) => !line.trim() || imageRows[index])});
@@ -54,7 +94,7 @@ export function bodyChanges(before: string, after: string): BodyChange[] {
 }
 
 export function reconcileChanges(base: string, sender: string, target: string): SyncChange[] {
-  const local = bodyChanges(base, target), targetLines = target.split("\n");
+  const local = bodyChanges(base, target), targetLines = target.split("\n"), baseLines = base.split("\n");
   const offset = (position: number, end: boolean) => position + local.reduce((delta, change) =>
     delta + (change.end < position || change.end === position && (change.start !== change.end || end)
       ? change.after.length - (change.end - change.start) : 0), 0);
@@ -70,7 +110,6 @@ export function reconcileChanges(base: string, sender: string, target: string): 
     const end = Math.max(change.end, ...overlaps.map(other => other.end));
     const targetStart = offset(start, false), targetEnd = offset(end, true);
     // An overlapping target edit is shown as a whole replaceable region, including unchanged surrounding base lines.
-    const baseLines = base.split("\n");
     return {...change, replacementOrigins:[...Array(change.start-start).fill(null), ...change.after.map((_,index)=>(change.afterStart??0)+index), ...Array(end-change.end).fill(null)], replacement: [...baseLines.slice(start, change.start), ...change.after, ...baseLines.slice(change.end, end)],
       status: identical ? "already" : overlaps.length ? "conflict" : "ready",
       targetStart, targetEnd, targetText: targetLines.slice(targetStart, targetEnd)};

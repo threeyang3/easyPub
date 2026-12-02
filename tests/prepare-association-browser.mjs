@@ -1,14 +1,10 @@
 // Prepare the same real workbench fixture without launching any browser.
 // Serve output and exercise it with the in-app browser.
-import { build } from 'esbuild';
+import { buildWorkbenchFixture } from "./fixtures/workbench-bundle.mjs";
 import {readFile,mkdir,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 const output=process.argv[2];if(!output)throw new Error('Pass an output directory');
-const bundle=await build({entryPoints:['tests/fixtures/wechat-workbench.ts'],bundle:true,platform:'browser',format:'esm',write:false,external:['electron'],plugins:[{name:'browser-fixtures',setup(build){
-  build.onResolve({filter:/^obsidian$/},()=>({path:path.resolve('tests/fixtures/wechat-obsidian.ts')}));
-  build.onResolve({filter:/^(crypto|path|url)$/},args=>({path:args.path,namespace:'fixture'}));
-  build.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:args.path==='url'?`export const fileURLToPath=p=>new URL(p).pathname;`:args.path==='path'?`export default {join:(...parts)=>parts.join('/'),resolve:value=>value,isAbsolute:p=>p.startsWith('/')};`:`export const createHash=()=>({data:'',update(v){this.data=String(v);return this;},digest(){let h=2166136261;for(const c of this.data)h=Math.imul(h^c.charCodeAt(0),16777619);return(h>>>0).toString(16).padStart(8,'0').repeat(8);}});export const randomBytes=n=>({toString:()=>'a'.repeat(n*2)});`,loader:'js'}));
-}}]});
+const bundle = await buildWorkbenchFixture();
 await mkdir(output,{recursive:true});
 await writeFile(path.join(output,'workbench.js'),bundle.outputFiles[0].text);
 await writeFile(path.join(output,'styles.css'),await readFile('styles.css'));

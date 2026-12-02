@@ -35,6 +35,16 @@ export async function runDraftSyncTests(){
   const conflicts=reconcileChanges("a\nb\nc","a\nchanged\nc","a\ntarget\nc");
   assert.equal(conflicts[0].status,"conflict");assert.equal(applySyncChanges("a\ntarget\nc",conflicts),"a\nchanged\nc");
   assert.throws(()=>bodyChanges("x\n".repeat(2100),"y\n".repeat(2100)),/正文过长/);
+  const longLines = Array.from({length: 5000}, (_, i) => `第 ${i + 1} 行`);
+  const longArticle = longLines.join("\n");
+  const revised = longArticle.replace(longLines[2500], "修订后的段落");
+  const local = longArticle.replace(longLines[4000], "平台独立段落");
+  assert.equal(applySyncChanges(local, reconcileChanges(longArticle, revised, local)),
+    local.replace(longLines[2500], "修订后的段落"));
+  for (const mixed of ["![图](a.png) 附注 (请保留)", "![图](a.png) 参考[链接](ref)"]) {
+    assert.equal(bodyChanges("开头\n结尾", `开头\n${mixed}\n结尾`)[0].imagesOnly, false);
+  }
+  assert.equal(bodyChanges("开头\n结尾", "开头\n![甲](a.png) ![乙](b.png)\n结尾")[0].imagesOnly, true);
   assert.equal(bodyChanges("```md\n```\n","```md\n![示例](a.png)\n```\n").some(change=>change.imagesOnly),false,"Code examples are not newly inserted pictures");
   assert.equal(syncAttachmentPath('{"attachmentFolderPath":"./附件"}',"发布/微信/post.md","a.png"),"发布/微信/附件/a.png");
 

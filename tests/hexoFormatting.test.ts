@@ -38,6 +38,10 @@ export function runHexoFormattingTests() {
   assert.equal(formatHexoMarkdown('').content, '');
   const unclosed = '```ts\ncode  \n\n';
   assert.equal(formatHexoMarkdown(unclosed).content, unclosed);
+  for (const literal of ["- 列表\n\n  ```ts\n  代码\n\n\n", "<pre>\n原样保留\n\n\n"]) {
+    assert.equal(formatHexoMarkdown(literal).content, literal);
+  }
+  assert.equal(formatHexoMarkdown("\\[\nx + y\n= 2\n\\]\n").content, "\\[\nx + y\n= 2\n\\]\n");
   assert.equal(formatHexoMarkdown('$$x$$\n\n甲\n乙').addedBreaks, 1);
   const json = '---json\n{\n  "title": "x"\n}\n---\n甲\n乙';
   assert.equal(formatHexoMarkdown(json).content, json.replace('甲\n乙', '甲\n\n乙\n'));

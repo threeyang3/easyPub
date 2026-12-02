@@ -31,6 +31,8 @@ export async function prepareImageEmbeds(
   };
   visit(fromMarkdown(content));
   const embedPattern = /!\[\[([^\]\r\n]+)\]\]/g;
+  const resolvedLinks = new Map<string, ResolvedImage | null>();
+  let blockedIndex = 0;
   let result = "";
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -38,13 +40,15 @@ export async function prepareImageEmbeds(
     result += content.slice(lastIndex, match.index);
     let slashes = 0;
     for (let cursor = match.index - 1; cursor >= 0 && content[cursor] === "\\"; cursor--) slashes++;
-    if (slashes % 2 || blocked.some(([start, end]) => match!.index >= start && match!.index < end)) {
+    while (blockedIndex < blocked.length && blocked[blockedIndex][1] <= match.index) blockedIndex++;
+    if (slashes % 2 || (blockedIndex < blocked.length && match.index >= blocked[blockedIndex][0])) {
       result += match[0];
       lastIndex = embedPattern.lastIndex;
       continue;
     }
     const linkPath = match[1].split("|", 1)[0].split("#", 1)[0].trim();
-    const resolved = linkPath ? await resolveImage(linkPath) : null;
+    if (linkPath && !resolvedLinks.has(linkPath)) resolvedLinks.set(linkPath, await resolveImage(linkPath));
+    const resolved = resolvedLinks.get(linkPath);
     if (!resolved) {
       result += match[0];
     } else {

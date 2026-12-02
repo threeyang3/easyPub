@@ -252,6 +252,18 @@ async function testSync() {
   });
   await assert.rejects(saveRace.sync(input), /changed/); fresh = true;
   assert.equal(writes, beforeWrites, "A change during durable pre-write save must prevent sending the draft");
+
+  const preflight = normalizeSettings(null).wechat; preflight.appId = "preflight";
+  let failSave = true;
+  const retryable = new WechatSync(api, preflight, async () => {
+    if (failSave && preflight.drafts["preflight:pub"]?.uncertain) throw new Error("无法保存同步状态");
+  });
+  await assert.rejects(retryable.sync(input), /无法保存同步状态/);
+  assert.equal(writes, beforeWrites);
+  assert.equal(preflight.drafts["preflight:pub"], undefined);
+  failSave = false;
+  assert.equal(await retryable.sync(input), "draft");
+  assert.equal(writes, beforeWrites + 1);
 }
 
 async function testDraftIsolation() {

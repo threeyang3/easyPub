@@ -651,30 +651,36 @@ export class WechatView extends ItemView {
     if (!this.plugin.hasWechatCredentials()) { this.plugin.openWechatSetup(() => this.invalidate()); return; }
     if (!this.file || !this.prepared || !this.cover || this.stale || this.dirty || this.prepared.issues.length) throw new Error("请先修复问题并保存设置、刷新预览");
     if (this.plugin.wechatSyncInProgress) throw new Error("已有公众号同步任务正在进行");
-    if (wechatArticleNeedsSave(parseFrontMatter(this.snapshot).data, this.article)) await this.saveArticle();
-    const file = this.file, snapshot = this.snapshot, filePath = this.snapshotPath, version = this.version;
-    const settings = JSON.stringify([this.plugin.settings.wechat.appId, this.plugin.settings.wechat.encryptedSecret, this.plugin.settings.wechat.defaultAuthor, this.allowRemoteImages()]);
-    const credentialRevision = this.plugin.wechatCredentialRevision;
-    const data = parseFrontMatter(snapshot).data;
-    const article = { ...this.article };
-    const assertFresh = async (imagesToCheck?: WechatImage[]) => {
-      if (this.closed || this.version !== version || this.file !== file || file.path !== filePath || await this.app.vault.read(file) !== snapshot) throw new Error("本地成稿或预览已变化，请刷新后重新同步");
-      if (settings !== JSON.stringify([this.plugin.settings.wechat.appId, this.plugin.settings.wechat.encryptedSecret, this.plugin.settings.wechat.defaultAuthor, this.allowRemoteImages()]) || credentialRevision !== this.plugin.wechatCredentialRevision) throw new Error("公众号配置已变化，请刷新后重试");
-      const seen = new Set<string>();
-      for (const image of imagesToCheck ?? []) {
-        const key = `${image.localPath ?? image.source}\0${image.originalHash}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const raw = await readWechatImage(this.app, image.source, filePath, undefined, this.allowRemoteImages);
-        if (wechatHash(raw.bytes) !== image.originalHash) throw new Error(`图片内容已变化，请刷新：${image.source}`);
-      }
-    };
     this.plugin.wechatSyncInProgress = true;
     this.contentEl.setAttribute("inert", "");
     const controls = Array.from(this.contentEl.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLTextAreaElement | HTMLSelectElement>("input,button,textarea,select"));
     const disabled = controls.map(control => control.disabled);
     controls.forEach(control => { control.disabled = true; });
     try {
+      if (wechatArticleNeedsSave(parseFrontMatter(this.snapshot).data, this.article)) await this.saveArticle();
+      if (this.closed || !this.prepared || !this.cover || this.stale || this.dirty || this.prepared.issues.length) throw new Error("本地成稿或预览已变化，请刷新后重新同步");
+      const file = this.file, snapshot = this.snapshot, filePath = this.snapshotPath, version = this.version;
+      const settings = JSON.stringify([this.plugin.settings.wechat.appId, this.plugin.settings.wechat.encryptedSecret, this.plugin.settings.wechat.defaultAuthor, this.allowRemoteImages()]);
+      const credentialRevision = this.plugin.wechatCredentialRevision;
+      const data = parseFrontMatter(snapshot).data;
+      const article = { ...this.article };
+      const assertCurrent = () => {
+        if (this.closed || this.version !== version || this.file !== file || file.path !== filePath) throw new Error("本地成稿或预览已变化，请刷新后重新同步");
+        if (settings !== JSON.stringify([this.plugin.settings.wechat.appId, this.plugin.settings.wechat.encryptedSecret, this.plugin.settings.wechat.defaultAuthor, this.allowRemoteImages()]) || credentialRevision !== this.plugin.wechatCredentialRevision) throw new Error("公众号配置已变化，请刷新后重试");
+      };
+      const assertFresh = async (imagesToCheck?: WechatImage[]) => {
+        assertCurrent();
+        if (await this.app.vault.read(file) !== snapshot) throw new Error("本地成稿或预览已变化，请刷新后重新同步");
+        const seen = new Set<string>();
+        for (const image of imagesToCheck ?? []) {
+          const key = `${image.localPath ?? image.source}\0${image.originalHash}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const raw = await readWechatImage(this.app, image.source, filePath, undefined, this.allowRemoteImages);
+          if (wechatHash(raw.bytes) !== image.originalHash) throw new Error(`图片内容已变化，请刷新：${image.source}`);
+        }
+        assertCurrent();
+      };
       const api = this.plugin.getWechatApi();
       // Revalidate original attachment bytes, including cached and remote images.
       this.message("正在核对图片内容…");

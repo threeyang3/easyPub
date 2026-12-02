@@ -2,7 +2,7 @@ import { runWechatHexoUi } from "./wechat-hexo-ui.mjs";
 import { runDraftFormattingUi } from "./draft-formatting-ui.mjs";
 import { runAssociationUi } from "./wechat-association-ui.mjs";
 import { chromium } from "playwright-core";
-import { build } from "esbuild";
+import { buildWorkbenchFixture } from "./fixtures/workbench-bundle.mjs";
 import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -18,21 +18,7 @@ const chrome = process.env.EASYPUB_CHROME_PATH ?? (bundledChromium ? undefined :
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 ].find(existsSync));
 if ((!bundledChromium && !chrome) || (chrome && !existsSync(chrome))) throw new Error("Install the matching Playwright Chromium or set EASYPUB_CHROME_PATH to an installed browser.");
-const bundle = await build({ entryPoints: ["tests/fixtures/wechat-workbench.ts"], bundle: true, platform: "browser", format: "esm", write: false, external: ['electron'],
-  plugins: [{ name: "browser-fixtures", setup(build) {
-    build.onResolve({ filter: /^obsidian$/ }, () => ({ path: path.resolve("tests/fixtures/wechat-obsidian.ts") }));
-    build.onResolve({ filter: /^crypto$/ }, () => ({ path: "crypto", namespace: "fixture" }));
-    build.onResolve({ filter: /^url$/ }, () => ({ path: "url", namespace: "url-fixture" }));
-    build.onLoad({ filter: /.*/, namespace: "url-fixture" }, () => ({ contents: `export const fileURLToPath = value => new URL(value).pathname;`, loader: "js" }));
-    build.onResolve({ filter: /^path$/ }, () => ({ path: "path", namespace: "path-fixture" }));
-    build.onLoad({ filter: /.*/, namespace: "path-fixture" }, () => ({ contents: `export default { join: (...parts) => parts.join('/'), resolve: value => value, isAbsolute: value => value.startsWith('/') };`, loader: "js" }));
-    // Deterministic fixture hashes only; real SHA-256 is covered by Node tests.
-    build.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ contents: `
-      export const createHash = () => ({ data: '', update(v) { this.data = typeof v === 'string' ? v : Array.from(v).join(','); return this; }, digest() { let h=2166136261; for(const c of this.data) h=Math.imul(h^c.charCodeAt(0),16777619); return (h>>>0).toString(16).padStart(8,'0').repeat(8); } });
-      export const randomBytes = n => ({ toString: () => 'a'.repeat(n*2) });
-    `, loader: "js" }));
-  } }],
-});
+const bundle = await buildWorkbenchFixture();
 const temp = await mkdtemp(path.join(os.tmpdir(), "easy-pub-ui-"));
 const browser = await chromium.launch({ executablePath: chrome, headless: true });
 try {

@@ -62,7 +62,7 @@ export class DraftSyncModal extends Modal {
           const after=comparison.createDiv();after.createEl("h4",{text:"确认后正文"});after.createEl("pre",{text:result.body});
         }
         status.textContent="请核对完整正文。目标稿将在写入前备份；确认后不自动上传或发布。";save.disabled=false;
-      }catch(error){if(!this.closed)status.textContent=(error as Error).message;}
+      }catch(error){if(!this.closed && generation===version)status.textContent=(error as Error).message;}
       finally{preview.disabled=false;}
     };
     // Any selection change cancels in-flight preview authority as well as the previous result.
@@ -70,7 +70,8 @@ export class DraftSyncModal extends Modal {
     save.onclick=async()=>{
       if(save.disabled||this.closed)return;
       const prepared=this.previews;save.disabled=true;preview.disabled=true;
-      const inputs=Array.from(root.querySelectorAll<HTMLInputElement|HTMLSelectElement>("input,select"));inputs.forEach(input=>input.disabled=true);
+      const inputs=Array.from(root.querySelectorAll<HTMLInputElement|HTMLSelectElement>("input:enabled, select:enabled"));
+      inputs.forEach(input=>input.disabled=true);
       try{
         const completed=await this.apply(prepared,()=>{if(this.closed)throw new Error("同步窗口已关闭，已停止后续写入");});
         new Notice(`正文已同步到：${completed.join("、")}。尚未上传或发布。`);this.close();

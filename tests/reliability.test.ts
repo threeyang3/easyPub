@@ -441,6 +441,12 @@ export async function runReliabilityTests() {
     await writeFile(packagePath, JSON.stringify({ scripts: { gui: "node admin/server.js" } }));
     assert.equal((await findControlRoomIntegration(portableBlog))?.launcherPath, undefined);
     assert.ok(await findControlRoomIntegration(portableBlog));
+    // Switching repositories during discovery must never run a command in the new one.
+    protectedPlugin.settings.hexoRepoPath = root;
+    const switching = expectReportedFailure(() => protectedPlugin.deployToHexo());
+    protectedPlugin.settings.hexoRepoPath = portableBlog;
+    await switching;
+    assert.equal(await readFile(path.join(portableBlog, "commands.log"), "utf8"), commandLog);
     await protectedPlugin.deployToHexo();
     assert.equal(openedControlRoom, 1);
     assert.equal(await readFile(path.join(portableBlog, "commands.log"), "utf8"), commandLog);

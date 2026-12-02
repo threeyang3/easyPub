@@ -101,7 +101,14 @@ export class WechatSync {
     if (mediaId && remoteFingerprint(await this.api.getDraft(mediaId)) !== baseline) throw new Error("微信后台草稿在同步期间发生变化，请重新同步查看差异");
     await fresh();
     this.settings.drafts[key] = { ...previous, mediaId, uncertain: true };
-    await this.save(); // Crash recovery must be durable BEFORE sending the write.
+    try {
+      await this.save(); // Crash recovery must be durable BEFORE sending the write.
+    } catch (error) {
+      // No draft request has been sent. A retry must retain the original association.
+      if (previous) this.settings.drafts[key] = previous;
+      else delete this.settings.drafts[key];
+      throw error;
+    }
     input.progress("正在保存到公众号草稿箱…");
     try {
       const beforeDraftWrite = () => fresh(allImages);

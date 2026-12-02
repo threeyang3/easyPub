@@ -18,7 +18,7 @@ export class PublishLocator {
     for (const key of this.entries.keys()) if ([path, oldPath].some(candidate => candidate
       && (key === candidate || key.startsWith(`${candidate}/`)))) this.entries.delete(key);
   }
-  async find(files: string[], pubId: string, io: PublishLocatorIO): Promise<Map<string, string>> {
+  async find(files: string[], pubId: string, io: PublishLocatorIO, strict = false): Promise<Map<string, string>> {
     const revision = this.revision;
     const current = new Set(files);
     for (const file of this.entries.keys()) if (!current.has(file)) this.entries.delete(file);
@@ -26,7 +26,7 @@ export class PublishLocator {
     for (const file of current) {
       const version = await io.version(file);
       const cached = this.entries.get(file);
-      if (version !== undefined && cached?.version === version && cached.pubId !== pubId) {
+      if (!strict && version !== undefined && cached?.version === version && cached.pubId !== pubId) {
         if (cached.invalid) invalid.push(file);
         continue;
       }

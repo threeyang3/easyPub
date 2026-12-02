@@ -65,6 +65,9 @@ export function runMarkdownFormattingTests() {
   const untouched = header + '甲  \r\n\r\n\r\n';
   assert.equal(formatMarkdownBody(untouched, {indentParagraphs: false, separateParagraphs: false}).content, untouched);
   assert.equal(formatMarkdownBody('', both).content, '');
+  for (const block of ['{% note %}短注{% endnote %}', '<pre>\n{% raw %}\n</pre>', '示例 `{% note %}`']) {
+    assert.equal(formatMarkdownBody(block + '\n\n甲\n乙', separate).content, block + '\n\n甲\n\n乙\n');
+  }
   const json = '---json\n{\n  "title": "x"\n}\n---\n';
   assert.equal(formatMarkdownBody(json + '甲\n乙', both).content, json + '　　甲\n\n　　乙\n');
   assert.doesNotMatch(formatMarkdownBody('甲\n乙', both).content, /<(?:style|span|section|p)\b/);

@@ -18,23 +18,33 @@ function proseRanges(body: string) {
   const lines = body.split(/\r?\n/);
   const tree = fromMarkdown(body);
   const protectedLines = new Set<number>();
-  const codeLines = new Set<number>();
-  type LiteralNode = {type:string; position?:{start:{line:number}; end:{line:number}}; children?:LiteralNode[]};
+  // Hide literal examples from the extension scanner while preserving line positions.
+  const syntaxParts: string[] = [];
+  let cursor = 0;
+  type LiteralNode = {type:string; position?:{start:{line:number; offset?:number}; end:{line:number; offset?:number}}; children?:LiteralNode[]};
   const protectLiterals = (node: LiteralNode) => {
-    if ((node.type === "code" || node.type === "html") && node.position) {
-      const destination = node.type === "code" ? codeLines : protectedLines;
-      for (let i = node.position.start.line - 1; i < node.position.end.line; i++) destination.add(i);
+    if (["code", "inlineCode", "html"].includes(node.type) && node.position) {
+      const {start, end} = node.position;
+      if (node.type !== "inlineCode") {
+        for (let i = start.line - 1; i < end.line; i++) protectedLines.add(i);
+      }
+      if (start.offset !== undefined && end.offset !== undefined) {
+        syntaxParts.push(body.slice(cursor, start.offset), body.slice(start.offset, end.offset).replace(/[^\r\n]+/g, " "));
+        cursor = end.offset;
+      }
+      return;
     }
     node.children?.forEach(protectLiterals);
   };
   protectLiterals(tree);
-  const closingTags = new Set(Array.from(body.matchAll(/{%[-\s]*end([\w-]+)/g), match => match[1]));
+  const syntax = syntaxParts.length ? syntaxParts.join("") + body.slice(cursor) : body;
+  const syntaxLines = syntax === body ? lines : syntax.split(/\r?\n/);
+  const closingTags = new Set(Array.from(syntax.matchAll(/{%[-\s]*end([\w-]+)/g), match => match[1]));
   const paired = new Set(["codeblock", "blockquote", "pullquote", "raw", "note", "tabs", "tab", "gallery", "hide", "hideBlock", "fold", "mermaid"]);
   const stack: string[] = [];
   let math = false, bracketMath = false, comment = false;
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (codeLines.has(i)) { protectedLines.add(i); continue; }
+    const line = syntaxLines[i];
     if (/^\s*\$\$/.test(line)) {
       protectedLines.add(i);
       if ((line.match(/\$\$/g)?.length ?? 0) % 2) math = !math;
@@ -45,8 +55,8 @@ function proseRanges(body: string) {
       protectedLines.add(i);
       if ((line.match(/%%/g)?.length ?? 0) % 2) comment = !comment;
     }
-    const tag = /{%[-\s]*([\w-]+)/.exec(line)?.[1];
-    if (tag) {
+    for (const match of line.matchAll(/{%[-\s]*([\w-]+)/g)) {
+      const tag = match[1];
       protectedLines.add(i);
       if (tag.startsWith("end")) {
         if (stack[stack.length - 1] === tag.slice(3)) stack.pop();
@@ -73,7 +83,7 @@ function proseRanges(body: string) {
       if (child.type === "break" && child.position) hardBreaks.add(child.position.start.line - 1);
     }
   }
-  return {lines, ranges, hardBreaks, protectedLines, codeLines};
+  return {lines, ranges, hardBreaks, protectedLines};
 }
 
 /** Explicit local body edits: two fullwidth spaces and/or blank lines between prose lines. */
@@ -86,7 +96,7 @@ export function formatMarkdownBody(input: string, options: MarkdownFormatOptions
   const eol = body.includes("\r\n") || !body && input.includes("\r\n") ? "\r\n" : "\n";
   let formatted = body;
   if (options.separateParagraphs) {
-    const {lines, ranges, hardBreaks, protectedLines, codeLines} = proseRanges(body);
+    const {lines, ranges, hardBreaks, protectedLines} = proseRanges(body);
     const prose = new Set(ranges.flatMap(({start, end}) => Array.from({length: end - start + 1}, (_, offset) => start + offset)));
     const output: string[] = [];
     for (let i = 0; i < lines.length; i++) {
@@ -103,7 +113,7 @@ export function formatMarkdownBody(input: string, options: MarkdownFormatOptions
     }
     let tail = lines.length - 1;
     while (output.length && /^[\t ]*$/.test(output[output.length - 1])) {
-      if (protectedLines.has(tail) || codeLines.has(tail)) break;
+      if (protectedLines.has(tail)) break;
       output.pop(); tail--;
     }
     formatted = output.join(eol);

@@ -278,6 +278,12 @@ async function run() {
     await writeFile(target, original + ' backend edit');
     await assert.rejects(() => plugin.copyAndOpenForEdit(diff, source), /重新发布/);
     assert.equal(await readFile(target, 'utf8'), original + ' backend edit');
+    // A different article took the same path between the lookup and the preview read.
+    const unrelated = original.replace('pub_id: draft-id', 'pub_id: other-id');
+    await writeFile(target, unrelated);
+    await assert.rejects(() => plugin.copyAndOpenForEdit({...diff, targetContent: unrelated}, source), /pub_id/);
+    assert.equal(await readFile(target, 'utf8'), unrelated);
+    await assert.rejects(readFile(assetTarget), /ENOENT/);
     await writeFile(target, original);
     plugin.updateSourceFile = async () => { throw new Error('source update failed'); };
     await assert.rejects(() => plugin.copyAndOpenForEdit(diff, source), /source update failed/);
@@ -475,6 +481,13 @@ async function run() {
     return { url: '/body.png', alt: 'body' };
   });
   assert.deepEqual(resolvedPaths, ['body.png']);
+  resolvedPaths.length = 0;
+  const repeated = await prepareImageEmbeds('![[photo.png]] 和 ![[photo.png|200]]', async source => {
+    resolvedPaths.push(source);
+    return {url: '/p.png', alt: '图'};
+  });
+  assert.equal(repeated.content, '![图](/p.png) 和 ![图](/p.png)');
+  assert.deepEqual(resolvedPaths, ['photo.png']);
   assert.equal(afterCode.content, bodyAfterCode.replace('![[body.png]]', '![body](/body.png)'));
 
   assert.equal(

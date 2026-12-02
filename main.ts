@@ -910,30 +910,12 @@ export default class EasyPub extends Plugin {
       }
     }
 
-    // 搜索发布路径（包括所有子文件夹）
-    const searchPaths: string[] = [];
-
-    if (platform.hasSubFolders && platform.subFolders) {
-      // 搜索所有子文件夹
-      for (const sub of platform.subFolders) {
-        searchPaths.push(getPublishPath(platform, this.settings, sub));
-      }
-    } else {
-      searchPaths.push(getPublishPath(platform, this.settings, subFolder));
-      if (platform.id === "hexo") searchPaths.push(path.join(this.settings.hexoRepoPath, "source", "_drafts"));
-    }
-
-    for (const publishPath of searchPaths) {
-      if (!(await this.publishDirectoryExists(platform, publishPath))) {
-        continue;
-      }
-      const files = platform.id === "wechat"
-        ? this.app.vault.getMarkdownFiles().filter(file => file.path.startsWith(`${publishPath}/`)).map(file => file.path)
-        : await this.listPublishFiles(platform, publishPath);
-      for (const file of files) {
-        if (file.endsWith(".md")) {
-          candidates.add(file);
-        }
+    // Platform type folders select the default destination. A moved draft still
+    // belongs to the platform anywhere below its publishing root.
+    const root = getPublishPath(platform, this.settings);
+    if (await this.publishDirectoryExists(platform, root)) {
+      for (const file of await this.listPublishFiles(platform, root)) {
+        if (file.toLowerCase().endsWith(".md")) candidates.add(file);
       }
     }
     const locators = this.publishLocators ??= new Map<string, PublishLocator>();
@@ -942,7 +924,8 @@ export default class EasyPub extends Plugin {
     const matches = await locator.find([...candidates], pubId, {
       read: file => this.readPublishFile(platform, file),
       version: file => this.getPublishStore().publishFileVersion(platform, file),
-    });
+    }, strict);
+    if (matches.size > 1) throw new Error(`多个发布稿使用相同 pub_id，请先核对关联：${[...matches.keys()].join("、")}`);
     if (sourcePath) await assertPublishIdentity(this.app, sourcePath, pubId,
       [...matches].map(([path, content]) => ({ path, content })),
       PLATFORMS.filter(platform => !platform.isExternal).map(platform => getPublishPath(platform, this.settings)), this.identityIndex);
@@ -1164,6 +1147,9 @@ export default class EasyPub extends Plugin {
       throw new Error("目标文件刚刚被创建，请重新发布以生成新的安全文件名");
     }
     assertPublishUnchanged(diff.targetContent, previousTargetContent);
+    if (previousTargetContent !== null && getFrontMatterString(parseFrontMatter(previousTargetContent, true).data, "pub_id") !== diff.pub_id) {
+      throw new Error("目标稿的 pub_id 与原稿不一致，请重新查找稿件后发布");
+    }
     if (!isPicGoEnabled(this.settings, platform.id) && diff.picgoUploads?.length) {
       throw new Error("PicGo 已停用，请重新生成发布预览以使用平台默认图片处理。");
     }
@@ -1425,7 +1411,8 @@ export default class EasyPub extends Plugin {
   }
 
   async deployToHexo() {
-    if (!this.settings.hexoRepoPath) {
+    const repository = this.settings.hexoRepoPath;
+    if (!repository) {
       new Notice("请先在设置中填写 Hexo 仓库路径");
       return;
     }
@@ -1436,16 +1423,17 @@ export default class EasyPub extends Plugin {
 
     this.deployInProgress = true;
     try {
-      const controlRoom = await findControlRoomIntegration(this.settings.hexoRepoPath);
+      const controlRoom = await findControlRoomIntegration(repository);
+      if (this.settings.hexoRepoPath !== repository) throw new Error("博客仓库已切换，请重新部署");
       if (controlRoom) {
         new Notice("此博客启用了部署保护，请在管理后台完成源码同步与部署");
         await this.openHexoControlRoom();
         return;
       }
       new Notice("正在部署 Hexo...");
-      await deployHexo(this.settings.hexoRepoPath);
+      await deployHexo(repository);
       try {
-        await this.refreshActiveHexoPublishUrl();
+        await this.refreshActiveHexoPublishUrl(repository);
       } catch (error) {
         console.warn("EasyPub could not refresh Hexo publish URL", error);
         new Notice("Hexo 已部署，但本地发布链接未能自动更新");
@@ -1485,6 +1473,7 @@ export default class EasyPub extends Plugin {
         const existing = this.app.workspace.getLeavesOfType(HEXO_PREVIEW_VIEW)[0];
         const leaf = existing || this.app.workspace.getLeaf("split");
         if (!existing) await leaf.setViewState({ type: HEXO_PREVIEW_VIEW, active: true });
+        await leaf.loadIfDeferred?.();
         (leaf.view as HexoPreviewView).showArticle(response.json.url, String(response.json.title || file.basename), abbrlink);
         await this.app.workspace.revealLeaf(leaf);
       });
@@ -1561,7 +1550,8 @@ export default class EasyPub extends Plugin {
   }
 
   async buildHexoLocally() {
-    if (!this.settings.hexoRepoPath) {
+    const repository = this.settings.hexoRepoPath;
+    if (!repository) {
       new Notice("请先在设置中填写 Hexo 仓库路径");
       return;
     }
@@ -1573,9 +1563,9 @@ export default class EasyPub extends Plugin {
     this.deployInProgress = true;
     new Notice("正在本地生成 Hexo 站点...");
     try {
-      await buildHexo(this.settings.hexoRepoPath);
+      await buildHexo(repository);
       try {
-        await this.refreshActiveHexoPublishUrl();
+        await this.refreshActiveHexoPublishUrl(repository);
       } catch (error) {
         console.warn("EasyPub could not refresh Hexo publish URL", error);
       }
@@ -1789,7 +1779,11 @@ export default class EasyPub extends Plugin {
     }
   }
 
-  private async refreshActiveHexoPublishUrl(): Promise<void> {
+  private async refreshActiveHexoPublishUrl(repository: string): Promise<void> {
+    const assertRepository = () => {
+      if (this.settings.hexoRepoPath !== repository) throw new Error("博客仓库已切换，已停止更新发布链接");
+    };
+    assertRepository();
     const activeFile = this.app.workspace.getActiveFile();
     const hexoPlatform = PLATFORMS.find((platform) => platform.id === "hexo");
     if (!activeFile || !hexoPlatform || activeFile.extension !== "md") {
@@ -1803,7 +1797,9 @@ export default class EasyPub extends Plugin {
       return;
     }
 
+    assertRepository();
     const targetPath = await this.findArticleByPubId(hexoPlatform, pubId, sourceData, activeFile.path);
+    assertRepository();
     if (!targetPath) {
       return;
     }
@@ -1811,7 +1807,7 @@ export default class EasyPub extends Plugin {
     const publishedContent = await this.readPublishFile(hexoPlatform, targetPath);
     const publishedParsed = parseFrontMatter(publishedContent);
     const publishUrl = await generateHexoUrl(
-      this.settings.hexoRepoPath,
+      repository,
       publishedParsed.data,
       targetPath
     );
@@ -1822,7 +1818,7 @@ export default class EasyPub extends Plugin {
       return;
     }
 
-    assertPublishUnchanged(publishedContent, await this.readPublishFile(hexoPlatform, targetPath));
+    assertRepository();
     await this.writePublishFile(
       hexoPlatform,
       targetPath,
@@ -1830,7 +1826,8 @@ export default class EasyPub extends Plugin {
         ...publishedParsed.data,
         publish_url: publishUrl,
       }),
-      publishedContent
+      publishedContent,
+      assertRepository
     );
   }
 }

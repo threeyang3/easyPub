@@ -22,6 +22,19 @@ export async function runStructureTests() {
   assert.equal(await plugin.findArticleByPubId(platform, "stable-id", {title: "new title"}), draft.path);
   assert.equal(await plugin.findArticleByPubId(platform, "unknown", {}), null);
 
+  const zhihu = PLATFORMS.find(item => item.id === "zhihu")!;
+  const moved = Object.assign(new TFile(), {path: "发布/知乎/归档/改名.md", stat: {mtime: 1, size: 64}});
+  const other = Object.assign(new TFile(), {path: "发布/知乎/文章/新稿.md", stat: {mtime: 1, size: 64}});
+  const archive = Object.assign(new TFolder(), {path: "发布/知乎/归档", children: [moved]});
+  const articles = Object.assign(new TFolder(), {path: "发布/知乎/文章", children: [other]});
+  const zhihuRoot = Object.assign(new TFolder(), {path: "发布/知乎", children: [articles, archive]});
+  for (const file of [zhihuRoot, archive, articles, moved, other]) files.set(file.path, file);
+  let otherId = "other-id";
+  plugin.app.vault.read = async file => `---\npub_id: ${file === other ? otherId : "moved-id"}\n---\nBody`;
+  assert.equal(await plugin.findArticleByPubId(zhihu, "moved-id", {}), moved.path);
+  otherId = "moved-id"; // Same size and mtime before the host delivers its modify event.
+  await assert.rejects(plugin.findArticleByPubId(zhihu, "moved-id", {}, undefined, true), /多个发布稿/);
+
   // Ordinary setting callbacks must absorb save failures and only display the newest result.
   const tab = Object.create(EasyPubSettingTab.prototype) as any;
   tab.saveSequence = 0;
